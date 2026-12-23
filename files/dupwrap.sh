@@ -16,10 +16,22 @@ declare VERIFY_DIFFERING
 declare VERIFY_EMPTY_PATH
 declare VERIFY_SUMMARY_MISSING
 declare VERIFY_MISSING_LOCAL
+# Normalized -i paths for a scoped list, and its private copy of the listing.
+declare -a LIST_SCOPE=()
+declare LIST_TMP
+# list-current-files prefixes every entry with Python's time.asctime() of its
+# mtime, e.g. "Tue Dec  2 00:25:10 2026 ", which is locale independent.
+LIST_ENTRY_RE='^[A-Z][a-z][a-z] [A-Z][a-z][a-z] [ 0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9] [0-9][0-9][0-9][0-9] '
+# A scoped list ran but at least one path has no entries in the archive.
+LIST_EMPTY_RC=3
 
 umask 037
 
 function cleanup {
+    if [ -n "$LIST_TMP" ] ; then
+        rm -f "$LIST_TMP"
+        LIST_TMP=""
+    fi
     if [ -n "$CUR_ULIMIT" ] ; then
         ulimit -n "$CUR_ULIMIT"
     fi
@@ -239,14 +251,63 @@ function backup() {
     prom_write_backup_stats
 }
 
+# Print the listing entries at or below each scope path, matching whole path
+# components, and report a count per path on stderr. Fails when any path has
+# no entries.
+function list_scoped {
+    local LISTING="$1"
+    local SCOPES
+    SCOPES="$(printf '%s\n' "${LIST_SCOPE[@]}")"
+    DUPWRAP_LIST_SCOPES="$SCOPES" awk -v re="$LIST_ENTRY_RE" '
+        BEGIN { n = split(ENVIRON["DUPWRAP_LIST_SCOPES"], scope, "\n") }
+        match($0, re) {
+            entry = substr($0, RLENGTH + 1)
+            hit = 0
+            for (i = 1; i <= n; i++) {
+                if (entry == scope[i] || index(entry, scope[i] "/") == 1) {
+                    count[i]++
+                    hit = 1
+                }
+            }
+            if (hit) print
+        }
+        END {
+            missing = 0
+            for (i = 1; i <= n; i++) {
+                printf "dupwrap list: %d entries under %s\n", count[i] + 0, scope[i] > "/dev/stderr"
+                if (!count[i]) missing = 1
+            }
+            exit missing
+        }' "$LISTING"
+}
+
 function list() {
     declare -a cmd
+    local CPATH
     cmd=(list-current-files)
     if [ -n "$RESTORE_TIME" ] ; then
         cmd+=(--time "$RESTORE_TIME")
     fi
     cmd+=("$BACKUP_TARGET")
-    exec_dup "${cmd[@]}"
+    if [ "${#VERIFY_INCLUDE[@]}" -eq 0 ] ; then
+        exec_dup "${cmd[@]}"
+        return
+    fi
+    LIST_SCOPE=()
+    for CPATH in "${VERIFY_INCLUDE[@]}" ; do
+        assert_relative_include "$CPATH"
+        while [ "${CPATH%/}" != "$CPATH" ] ; do
+            CPATH="${CPATH%/}"
+        done
+        [ -n "$CPATH" ] || problems "list include path is empty"
+        LIST_SCOPE+=("$CPATH")
+    done
+    LIST_TMP="$(mktemp)" || problems "unable to create a temporary listing file"
+    exec_dup "${cmd[@]}" > "$LIST_TMP"
+    if ! list_scoped "$LIST_TMP" ; then
+        cleanup
+        exit "$LIST_EMPTY_RC"
+    fi
 }
 
 # --path-to-restore addresses an entry inside the "/" archive root, so scope
@@ -254,7 +315,7 @@ function list() {
 # slash instead of silently normalizing a misconfigured path.
 function assert_relative_include {
     case "$1" in
-        /*) problems "verify include path must be relative to the backup root, got: ${1}" ;;
+        /*) problems "include path must be relative to the backup root, got: ${1}" ;;
         *) ;;
     esac
 }
@@ -463,7 +524,7 @@ function usage() {
 
   dupwrap backup
   dupwrap backup_verify [-i path ...]
-  dupwrap list [-t time]
+  dupwrap list [-t time] [-i path ...]
   dupwrap verify [-t time] [-i path ...]
   dupwrap status
   dupwrap prune (old backups)
@@ -480,6 +541,10 @@ function usage() {
   sides is refused, because duplicity would compare it and exit 0 having
   proved nothing. It is a sampling check: it proves the archive decrypts
   and those paths round-trip, not that every volume is readable.
+
+  With list, -i prints only the entries at or below each path, matching
+  whole path components, and reports a count per path on stderr. It exits
+  ${LIST_EMPTY_RC} when any path has no entries in the archive.
 
 "
 }

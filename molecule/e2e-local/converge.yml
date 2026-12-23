@@ -134,6 +134,76 @@
           - "'settings.yml' in list_result.stdout"
         fail_msg: "Expected files not found in backup listing"
 
+    # Every listing line starts with the entry's mtime, so `grep '^tmp/...'`
+    # on the raw listing always counts zero. -i filters on the path itself.
+    - name: List one source directory by path
+      ansible.builtin.command: >-
+        dupwrap list -p e2e-test -i tmp/test-data/documents/
+      register: list_scoped
+      changed_when: false
+
+    - name: Verify the scoped list holds that directory and nothing else
+      ansible.builtin.assert:
+        that:
+          - list_scoped.rc == 0
+          - "'readme.txt' in list_scoped.stdout"
+          - "'notes.md' in list_scoped.stdout"
+          - "'metadata.json' not in list_scoped.stdout"
+          - "'settings.yml' not in list_scoped.stdout"
+          # The reported count is the number of entries printed, and every
+          # printed line is an entry rather than duplicity chatter.
+          - >-
+            list_scoped.stderr is regex('(?m)^dupwrap list: '
+            ~ (list_scoped.stdout_lines | length | string)
+            ~ ' entries under tmp/test-data/documents$')
+          - >-
+            list_scoped.stdout_lines
+            | reject('search', '^[A-Z][a-z]{2} [A-Z][a-z]{2} [ 0-9][0-9] [0-9:]{8} [0-9]{4} tmp/test-data/documents(/|$)')
+            | list | length == 0
+        fail_msg: "Scoped list output was wrong: {{ list_scoped.stdout }} / {{ list_scoped.stderr }}"
+
+    # A partial component ('doc' of 'documents') must not match, and an
+    # empty path fails the run even when another path matched.
+    - name: List a partial path component alongside a real file
+      ansible.builtin.command:
+        argv:
+          - dupwrap
+          - list
+          - -p
+          - e2e-test
+          - -i
+          - tmp/test-data/doc
+          - -i
+          - tmp/test-data/config/sample doc with spaces.pdf
+      register: list_partial
+      changed_when: false
+      failed_when: false
+
+    - name: Verify path components match whole and an empty path exits 3
+      ansible.builtin.assert:
+        that:
+          - list_partial.rc == 3
+          - "'sample doc with spaces.pdf' in list_partial.stdout"
+          - "'readme.txt' not in list_partial.stdout"
+          - "list_partial.stderr is regex('(?m)^dupwrap list: 0 entries under tmp/test-data/doc$')"
+          - "list_partial.stderr is regex('(?m)^dupwrap list: 1 entries under tmp/test-data/config/sample doc with spaces.pdf$')"
+        fail_msg: "Partial-component list was wrong: rc={{ list_partial.rc }} {{ list_partial.stderr }}"
+
+    - name: List with an absolute path
+      ansible.builtin.command: >-
+        dupwrap list -p e2e-test -i /tmp/test-data/documents
+      register: list_absolute
+      changed_when: false
+      failed_when: false
+
+    - name: Verify an absolute list path is refused
+      ansible.builtin.assert:
+        that:
+          - list_absolute.rc == 1
+          - "'must be relative' in list_absolute.stderr"
+          - list_absolute.stdout == ""
+        fail_msg: "Absolute list path was not refused: {{ list_absolute.stderr }}"
+
     # Step 4: Restore a single file
     - name: Restore single file
       ansible.builtin.command: >-

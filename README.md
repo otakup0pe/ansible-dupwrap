@@ -162,8 +162,8 @@ will require a profile specified.
   stored. This defaults to whatever `dupwrap_config_prefix` is set to
 * `-p` specifies a backup profile.
 * `-t` specifies the time to restore from (duplicity time format)
-* `-i` may be repeated to restrict `verify` to relative archive
-  paths. It affects verification only
+* `-i` may be repeated to restrict `verify` or `list` to relative
+  archive paths. It never narrows a backup
 
 ### Actions
 
@@ -171,7 +171,13 @@ will require a profile specified.
   found backup will be run.
 * `backup_verify` runs a backup and then verifies it against the live
   source; verification is skipped if backup fails
-* `list` lists everything in the most recent backup
+* `list` lists everything in the most recent backup. Each line is the
+  entry's modification time followed by its path relative to the backup
+  root, so anchor a `grep` on the path, not the line start. `-i path`
+  (repeatable) prints only entries at or below that path, matching whole
+  path components, reports a count per path on stderr, and exits 3 when
+  any path has no entries:
+  `dupwrap list -p general -i mnt/recipes -i mnt/cortex > /dev/null`
 * `restore_file` will restore a specific file to the given location
   * `restore_file <file> <dest>` to restore most recent
 * `restore` will restore an entire backup set to a destination
